@@ -34,7 +34,6 @@ from .coordinator import (
     SolplanetBatteryUpdateCoordinator,
     SolplanetConfigEntry,
     SolplanetDongleUpdateCoordinator,
-    SolplanetInverterUpdateCoordinator,
     SolplanetMetadataUpdateCoordinator,
     SolplanetMeterUpdateCoordinator,
     SolplanetRuntimeData,
@@ -324,13 +323,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: SolplanetConfigEntry) ->
     runtime.metadata_coordinator = coordinator
     await coordinator.async_config_entry_first_refresh()
 
+    configured_interval = int(entry.data.get(CONF_INTERVAL, DEFAULT_INTERVAL))
+    live_interval = timedelta(seconds=max(MIN_INTERVAL, min(configured_interval, MAX_INTERVAL)))
+
     runtime.inverter_coordinator = SolplanetInverterUpdateCoordinator(
+
         hass,
         runtime,
         entry,
         LIVE_UPDATE_INTERVAL,
     )
-    await runtime.inverter_coordinator.async_refresh()
+    runtime.inverter_coordinator = runtime.meter_coordinator
+    await runtime.meter_coordinator.async_refresh()
 
     runtime.battery_coordinator = SolplanetBatteryUpdateCoordinator(
         hass,
@@ -344,9 +348,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: SolplanetConfigEntry) ->
         hass,
         runtime,
         entry,
-        LIVE_UPDATE_INTERVAL,
+        live_interval,
     )
     await runtime.meter_coordinator.async_refresh()
+
 
     runtime.dongle_coordinator = SolplanetDongleUpdateCoordinator(
         hass,
