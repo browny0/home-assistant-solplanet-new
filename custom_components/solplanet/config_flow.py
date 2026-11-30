@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from ipaddress import ip_address
-from typing import Any, cast, override
+from typing import Any, override
 
 import probatio
 from homeassistant.config_entries import (
@@ -14,6 +14,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_HOST, CONF_MAC
 from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -87,7 +88,7 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str,
             (inv.isn for inv in inverter_info.inv if isinstance(inv.isn, str) and inv.isn.strip()), None
         )
         if unique_id is None:
-            raise CannotConnect
+            raise MissingIdentity
         title = unique_id
 
     return {
@@ -107,6 +108,13 @@ def _host_is_ip_address(host: Any) -> bool:
     return True
 
 
+def _retained_unique_id(entry: SolplanetConfigEntry, reported_id: str) -> str:
+    """Keep an established hardware ID, even when the probe reports another one."""
+    if entry.unique_id is None or entry.unique_id == entry.data.get(CONF_HOST):
+        return reported_id
+    return entry.unique_id
+
+
 class SolplanetConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Solplanet."""
 
@@ -116,40 +124,32 @@ class SolplanetConfigFlow(ConfigFlow, domain=DOMAIN):
     _discovered_data: dict[str, Any]
     _discovered_title: str
 
-    def _entry_for_mac(self, mac: str) -> SolplanetConfigEntry | None:
-        """Return the configured Solplanet entry linked to a network MAC."""
-        devices = dr.async_get(self.hass).async_get_devices(connections={(dr.CONNECTION_NETWORK_MAC, mac)})
-        return cast(
-            SolplanetConfigEntry | None,
-            next(
-                (
-                    entry
-                    for device in devices
-                    if (entry := self.hass.config_entries.async_get_entry(device.config_entry_id)) is not None
-                    and entry.domain == DOMAIN
-                ),
-                None,
-            ),
-        )
-
-    def _entry_owns_identity(self, entry: SolplanetConfigEntry, unique_id: str) -> bool:
-        """Return whether the device registry links an identity to an entry."""
+    def _entry_for_registered_hardware(
+        self, unique_id: str, mac: str | None = None
+    ) -> SolplanetConfigEntry | None:
+        """Find the single configured entry whose devices match the probe or DHCP MAC."""
         expected_identifiers = {
             (DOMAIN, unique_id),
             (DOMAIN, f"{DONGLE_IDENTIFIER}_{unique_id}"),
         }
-        return any(
-            not expected_identifiers.isdisjoint(device.identifiers)
-            for device in dr.async_entries_for_config_entry(dr.async_get(self.hass), entry.entry_id)
-        )
-
-    def _legacy_entry_for_identity(self, unique_id: str) -> SolplanetConfigEntry | None:
-        """Find an older host-based entry by the hardware it already registered."""
-        # Discovery flows also see ignored entries, which have no data and are never legacy entries.
+        registry = dr.async_get(self.hass)
+        match = None
         for entry in self._async_current_entries(include_ignore=False):
-            if entry.unique_id == entry.data[CONF_HOST] and self._entry_owns_identity(entry, unique_id):
-                return entry
-        return None
+            if any(
+                not expected_identifiers.isdisjoint(device.identifiers)
+                or (mac is not None and (dr.CONNECTION_NETWORK_MAC, mac) in device.connections)
+                for device in dr.async_entries_for_config_entry(registry, entry.entry_id)
+            ):
+                if match is not None:
+                    raise AbortFlow("ambiguous_hardware")
+                match = entry
+        return match
+
+    def _address_in_use(self, host: str) -> bool:
+        """Return whether another configured entry already polls this address."""
+        return any(
+            entry.data.get(CONF_HOST) == host for entry in self._async_current_entries(include_ignore=False)
+        )
 
     @staticmethod
     @override
@@ -167,6 +167,8 @@ class SolplanetConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             try:
                 info = await validate_input(self.hass, user_input)
+            except MissingIdentity:
+                errors["base"] = "missing_identity"
             except CannotConnect:
                 errors["base"] = "cannot_connect"
             except Exception:
@@ -178,19 +180,17 @@ class SolplanetConfigFlow(ConfigFlow, domain=DOMAIN):
                     errors["base"] = "cannot_connect"
                 else:
                     configured_entry = await self.async_set_unique_id(unique_id)
-                    legacy_identity_matches = (
-                        entry.unique_id == entry.data[CONF_HOST]
-                        and self._entry_owns_identity(entry, unique_id)
-                        and configured_entry is None
-                    )
-                    if not legacy_identity_matches:
+                    if (
+                        configured_entry is not None
+                        or self._entry_for_registered_hardware(unique_id) is not entry
+                    ):
                         self._abort_if_unique_id_mismatch()
                     updated_title = (
                         user_input[CONF_HOST] if entry.title == entry.data[CONF_HOST] else entry.title
                     )
                     return self.async_update_reload_and_abort(
                         entry,
-                        unique_id=unique_id,
+                        unique_id=_retained_unique_id(entry, unique_id),
                         title=updated_title,
                         data_updates=user_input,
                     )
@@ -233,9 +233,7 @@ class SolplanetConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="cannot_connect")
 
         existing_entry = await self.async_set_unique_id(unique_id)
-        existing_entry = (
-            existing_entry or self._entry_for_mac(mac) or self._legacy_entry_for_identity(unique_id)
-        )
+        existing_entry = existing_entry or self._entry_for_registered_hardware(unique_id, mac)
         if existing_entry is not None:
             updates = {CONF_MAC: mac}
             existing_host = existing_entry.data.get(CONF_HOST)
@@ -246,14 +244,15 @@ class SolplanetConfigFlow(ConfigFlow, domain=DOMAIN):
                     updated_title = host
             return self.async_update_reload_and_abort(
                 existing_entry,
-                unique_id=unique_id,
+                unique_id=_retained_unique_id(existing_entry, unique_id),
                 title=updated_title,
                 data_updates=updates,
                 reason="already_configured",
                 reload_even_if_entry_is_unchanged=False,
             )
 
-        self._async_abort_entries_match({CONF_HOST: host})
+        if self._address_in_use(host):
+            return self.async_abort(reason="address_in_use")
         self._discovered_data = {**data, CONF_MAC: mac}
         self._discovered_title = info["title"]
         self.context["title_placeholders"] = {"name": self._discovered_title}
@@ -282,6 +281,8 @@ class SolplanetConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             try:
                 info = await validate_input(self.hass, user_input)
+            except MissingIdentity:
+                errors["base"] = "missing_identity"
             except CannotConnect:
                 errors["base"] = "cannot_connect"
             except Exception:
@@ -292,19 +293,21 @@ class SolplanetConfigFlow(ConfigFlow, domain=DOMAIN):
                 await self.async_set_unique_id(info["unique_id"], raise_on_progress=False)
                 # If already configured, update the host and abort instead of creating a new entry.
                 self._abort_if_unique_id_configured(updates={CONF_HOST: user_input[CONF_HOST]})
-                if legacy := self._legacy_entry_for_identity(info["unique_id"]):
+                if existing := self._entry_for_registered_hardware(info["unique_id"]):
                     return self.async_update_reload_and_abort(
-                        legacy,
-                        unique_id=info["unique_id"],
+                        existing,
+                        unique_id=_retained_unique_id(existing, info["unique_id"]),
                         data_updates=user_input,
                         title=user_input[CONF_HOST]
-                        if legacy.title == legacy.data[CONF_HOST]
-                        else legacy.title,
+                        if existing.title == existing.data[CONF_HOST]
+                        else existing.title,
                         reason="already_configured",
+                        reload_even_if_entry_is_unchanged=False,
                     )
-                # An older entry at this address may still have a host-based ID.
-                # Reconfigure can upgrade it after verifying device ownership.
-                self._async_abort_entries_match({CONF_HOST: user_input[CONF_HOST]})
+                # An entry that already polls this address was not matched to this hardware,
+                # so it is either out of date or belongs to a device that was replaced.
+                if self._address_in_use(user_input[CONF_HOST]):
+                    return self.async_abort(reason="address_in_use")
                 return self.async_create_entry(title=info["title"], data=user_input)
 
         return self.async_show_form(step_id="user", data_schema=STEP_USER_DATA_SCHEMA, errors=errors)
@@ -335,3 +338,7 @@ class SolplanetOptionsFlow(OptionsFlowWithReload):
 
 class CannotConnect(HomeAssistantError):
     """Error to indicate we cannot connect."""
+
+
+class MissingIdentity(CannotConnect):
+    """Error to indicate the gateway answered without a serial number or MAC address."""
