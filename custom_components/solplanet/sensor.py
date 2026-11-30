@@ -220,6 +220,7 @@ def _power_limit_sensor(
     unit: str | None = None,
     device_class: SensorDeviceClass | None = None,
     options: list[str] | None = None,
+    enabled_default: bool = True,
 ) -> SolplanetSensorEntityDescription:
     """Create one meter power-limit diagnostic sensor description."""
     return SolplanetSensorEntityDescription(
@@ -234,6 +235,7 @@ def _power_limit_sensor(
         native_unit_of_measurement=unit,
         device_class=device_class,
         options=options,
+        entity_registry_enabled_default=enabled_default,
         unique_id_suffix=suffix,
     )
 
@@ -321,6 +323,7 @@ def _create_power_limit_entities_description(
                 mapper=_power_limit_value("maxInCurr", when=("ctrlType", 1)),
                 unit=UnitOfElectricCurrent.AMPERE,
                 device_class=SensorDeviceClass.CURRENT,
+                enabled_default=False,
             ),
             _power_limit_sensor(
                 isn,
@@ -329,6 +332,7 @@ def _create_power_limit_entities_description(
                 mapper=_power_limit_value("maxOutCurr", when=("ctrlType", 1)),
                 unit=UnitOfElectricCurrent.AMPERE,
                 device_class=SensorDeviceClass.CURRENT,
+                enabled_default=False,
             ),
             _power_limit_sensor(
                 isn,

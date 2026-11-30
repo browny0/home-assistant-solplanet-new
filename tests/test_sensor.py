@@ -211,10 +211,16 @@ def test_meter_catalog_covers_v2_submeter_v1_and_limit_modes() -> None:
 @pytest.mark.parametrize(
     ("settings", "expected_import", "expected_export"),
     [
+        ({"ctrlType": 1, "maxInCurr": 62, "maxOutCurr": 63}, 62, 63),
         ({"ctrlType": 1, "maxInCurr": 16, "maxOutCurr": 25}, 16, 25),
         ({"ctrlType": "1", "maxInCurr": "12", "maxOutCurr": "20"}, 12, 20),
+        ({"ctrlType": 1, "maxInCurr": 0, "maxOutCurr": 0}, 0, 0),
         ({"ctrlType": 0, "maxInCurr": 16, "maxOutCurr": 25}, None, None),
         ({"ctrlType": 2, "maxInCurr": 16, "maxOutCurr": 25}, None, None),
+        ({"ctrlType": "bad", "maxInCurr": 16, "maxOutCurr": 25}, None, None),
+        ({"maxInCurr": 16, "maxOutCurr": 25}, None, None),
+        ({"ctrlType": 1, "maxInCurr": 16}, 16, None),
+        ({"ctrlType": 1, "maxOutCurr": 25}, None, 25),
         ({"ctrlType": 1, "maxInCurr": "invalid"}, None, None),
         ({}, None, None),
     ],
@@ -234,6 +240,7 @@ def test_current_limit_sensor_values(settings, expected_import, expected_export)
         entity = sensor.SolplanetSensor(descriptions[suffix], "meter-1", coordinator)
         assert entity._attr_native_value == expected
         assert descriptions[suffix].native_unit_of_measurement == "A"
+        assert not descriptions[suffix].entity_registry_enabled_default
 
 
 @pytest.mark.parametrize(
