@@ -63,7 +63,7 @@ Use the main meter device to monitor grid power, voltage, current, power factor,
 
 A discovered sub-meter may appear as a device without entities. We currently expose live V2 readings and power-limit controls only for the main meter.
 
-We do not create a house-load entity. Calculating house load from inverter, battery, and meter values can be inaccurate when readings arrive at different times or the installation has a different meter topology.
+The **Load power** sensor estimates house load as inverter AC power plus grid power. Inverter and meter readings are fetched sequentially, not simultaneously, so rapidly changing loads can reduce accuracy. Other meter topologies or additional generation sources can also make the estimate inaccurate. The sensor reports unknown if the required values are missing or there is not exactly one inverter.
 
 ### Dongle
 

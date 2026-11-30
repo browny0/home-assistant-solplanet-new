@@ -1092,7 +1092,7 @@ async def test_config_entry_setup_registers_real_platform_entities(hass) -> None
     assert entry.minor_version == 4
     assert entry.data == {CONF_HOST: "inverter.local"}
     assert entry.options == {CONF_MODBUS_TELEMETRY_FALLBACKS: True}
-    assert live_intervals == [60, 60, 60, 60]
+    assert live_intervals == [60, 60, 60]
 
     issue = ir.async_get(hass).async_get_issue(DOMAIN, f"polling_interval_removed_{entry.entry_id}")
     assert issue is not None

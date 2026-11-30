@@ -1544,7 +1544,9 @@ async def test_combined_coordinator_retains_partial_failures_across_legacy_meter
     runtime = SolplanetRuntimeData(api)
     runtime.data[INVERTER_IDENTIFIER] = {"bad": {"data": None}, "good": {"data": None}}
     runtime.data[METER_IDENTIFIER] = {"meter": {"data": None}}
-    coordinator = SolplanetMeterUpdateCoordinator(HomeAssistant("/tmp"), runtime, _entry(), timedelta(seconds=10))
+    coordinator = SolplanetMeterUpdateCoordinator(
+        HomeAssistant("/tmp"), runtime, _entry(), timedelta(seconds=10)
+    )
 
     await coordinator.async_refresh()
 
@@ -1553,30 +1555,103 @@ async def test_combined_coordinator_retains_partial_failures_across_legacy_meter
     assert runtime.data[METER_IDENTIFIER]["meter"]["data"].pac == 10
 
 
-async def test_combined_coordinator_tracks_both_device_types_and_recovers() -> None:
+async def test_combined_coordinator_tracks_both_device_types_and_recovers(caplog) -> None:
     """Partial failures in both families remain visible until the next successful cycle."""
     api = _api()
-    api.get_inverter_data.side_effect = [RuntimeError("inverter offline"), GetInverterDataResponse(pac=100)]
-    api.get_meter_data.side_effect = [RuntimeError("meter offline"), GetMeterDataResponse(tim="now", pac=10)]
+    api.get_inverter_data.side_effect = [
+        RuntimeError("inverter offline"),
+        GetInverterDataResponse(pac=100),
+    ] * 2
+    api.get_meter_data.side_effect = [
+        RuntimeError("meter offline"),
+        GetMeterDataResponse(tim="now", pac=10),
+    ] * 2
     runtime = SolplanetRuntimeData(api)
     runtime.data[INVERTER_IDENTIFIER] = {"bad-inv": {"data": None}, "good-inv": {"data": None}}
     runtime.data[METER_IDENTIFIER] = {
         "bad-meter": {"data": None},
         "good-meter": {"data": None, "submeter_index": 1},
     }
-    coordinator = SolplanetMeterUpdateCoordinator(HomeAssistant("/tmp"), runtime, _entry(), timedelta(seconds=10))
+    coordinator = SolplanetMeterUpdateCoordinator(
+        HomeAssistant("/tmp"), runtime, _entry(), timedelta(seconds=10)
+    )
 
-    await coordinator.async_refresh()
-    assert coordinator.last_update_success
-    assert coordinator.failed_device_ids == {"bad-inv", "bad-meter"}
+    with caplog.at_level(logging.INFO, logger="custom_components.solplanet.coordinator"):
+        for _ in range(2):
+            await coordinator.async_refresh()
+            assert coordinator.last_update_success
+            assert coordinator.failed_device_ids == {"bad-inv", "bad-meter"}
 
-    api.get_inverter_data.side_effect = None
-    api.get_inverter_data.return_value = GetInverterDataResponse(pac=100)
-    api.get_meter_data.side_effect = None
-    api.get_meter_data.return_value = GetMeterDataResponse(tim="now", pac=10)
-    await coordinator.async_refresh()
+        api.get_inverter_data.side_effect = None
+        api.get_inverter_data.return_value = GetInverterDataResponse(pac=100)
+        api.get_meter_data.side_effect = None
+        api.get_meter_data.return_value = GetMeterDataResponse(tim="now", pac=10)
+        await coordinator.async_refresh()
+
     assert coordinator.last_update_success
     assert coordinator.failed_device_ids == set()
+    messages = [record.getMessage() for record in caplog.records]
+    for device_id in ("bad-inv", "bad-meter"):
+        assert sum(f"{device_id} is unavailable" in message for message in messages) == 1
+        assert sum(f"{device_id} is available again" in message for message in messages) == 1
+
+
+@pytest.mark.parametrize("app_meter", [False, True])
+async def test_combined_coordinator_preserves_inverter_failure_logging(app_meter: bool, caplog) -> None:
+    """Meter polling does not erase the inverter's failure or repeat its log."""
+    api = _api()
+    runtime = SolplanetRuntimeData(api)
+    runtime.data[INVERTER_IDENTIFIER] = {
+        "bad": {"data": None},
+        "good": {"data": None},
+    }
+    if app_meter:
+        runtime.data[METER_IDENTIFIER] = {"meter": {"app_info": {}, "app_data": None}}
+        api.client.post.return_value = {"status": 200, "payload": {"power": 10}}
+    else:
+        runtime.data[METER_IDENTIFIER] = {"meter": {"data": None}}
+        api.get_meter_data.return_value = GetMeterDataResponse(tim="now", pac=10)
+    api.get_inverter_data.side_effect = [
+        RuntimeError("offline"),
+        GetInverterDataResponse(pac=100),
+        RuntimeError("offline"),
+        GetInverterDataResponse(pac=100),
+        GetInverterDataResponse(pac=50),
+        GetInverterDataResponse(pac=100),
+    ]
+    coordinator = SolplanetMeterUpdateCoordinator(
+        HomeAssistant("/tmp"), runtime, _entry(), timedelta(seconds=10)
+    )
+
+    with caplog.at_level(logging.INFO, logger="custom_components.solplanet.coordinator"):
+        for _ in range(2):
+            await coordinator.async_refresh()
+            assert coordinator.last_update_success
+            assert coordinator.failed_device_ids == {"bad"}
+        await coordinator.async_refresh()
+
+    assert coordinator.failed_device_ids == set()
+    messages = [record.getMessage() for record in caplog.records]
+    assert sum("bad is unavailable" in message for message in messages) == 1
+    assert sum("bad is available again" in message for message in messages) == 1
+
+
+async def test_combined_coordinator_without_meter_refreshes_inverter() -> None:
+    """An inverter-only installation remains available without meter polling."""
+    api = _api()
+    api.get_inverter_data.return_value = GetInverterDataResponse(pac=100)
+    runtime = SolplanetRuntimeData(api)
+    runtime.data[INVERTER_IDENTIFIER] = {"inv": {"data": None}}
+    coordinator = SolplanetMeterUpdateCoordinator(
+        HomeAssistant("/tmp"), runtime, _entry(), timedelta(seconds=10)
+    )
+
+    await coordinator.async_refresh()
+
+    assert coordinator.last_update_success
+    assert runtime.data[INVERTER_IDENTIFIER]["inv"]["data"].pac == 100
+    api.client.post.assert_not_awaited()
+    api.get_meter_data.assert_not_awaited()
 
 
 @pytest.mark.parametrize("failed_endpoint", ["inverter", "meter"])
@@ -1588,7 +1663,9 @@ async def test_combined_coordinator_failure_and_recovery(failed_endpoint: str) -
     runtime = SolplanetRuntimeData(api)
     runtime.data[INVERTER_IDENTIFIER] = {"inv": {"data": None}}
     runtime.data[METER_IDENTIFIER] = {"meter": {"app_info": {}, "app_data": None}}
-    coordinator = SolplanetMeterUpdateCoordinator(HomeAssistant("/tmp"), runtime, _entry(), timedelta(seconds=10))
+    coordinator = SolplanetMeterUpdateCoordinator(
+        HomeAssistant("/tmp"), runtime, _entry(), timedelta(seconds=10)
+    )
     if failed_endpoint == "inverter":
         api.get_inverter_data.side_effect = RuntimeError("offline")
     else:
@@ -1686,7 +1763,9 @@ async def test_dongle_live_polling_paths() -> None:
         await coordinator._async_update_runtime_data()
 
 
-@pytest.mark.parametrize("coordinator_type", [SolplanetInverterUpdateCoordinator, SolplanetMeterUpdateCoordinator])
+@pytest.mark.parametrize(
+    "coordinator_type", [SolplanetInverterUpdateCoordinator, SolplanetMeterUpdateCoordinator]
+)
 @pytest.mark.parametrize("status", [0, 1])
 async def test_grid_status_modbus_fallback(status: int, coordinator_type) -> None:
     """Use the actual discovered slave and preserve fresh JSON telemetry."""
@@ -1803,7 +1882,9 @@ async def test_grid_status_is_read_for_each_discovered_inverter_under_shared_loc
     assert api.get_grid_status.await_count == 2
 
 
-@pytest.mark.parametrize("coordinator_type", [SolplanetInverterUpdateCoordinator, SolplanetMeterUpdateCoordinator])
+@pytest.mark.parametrize(
+    "coordinator_type", [SolplanetInverterUpdateCoordinator, SolplanetMeterUpdateCoordinator]
+)
 async def test_grid_status_unsupported_register_stops_until_reload(coordinator_type) -> None:
     """Unsupported reads stop while JSON telemetry continues, until a new coordinator."""
     api = _api()

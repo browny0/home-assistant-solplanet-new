@@ -117,9 +117,7 @@ def test_meter_catalog_covers_v2_submeter_v1_and_limit_modes() -> None:
     coordinator.data[INVERTER_IDENTIFIER]["inv-1"]["data"].pac = None
     assert sensor.SolplanetSensor(load, "meter-1", coordinator)._attr_native_value is None
     coordinator.data[INVERTER_IDENTIFIER]["inv-1"]["data"].pac = 2400
-    limit = next(
-        item for item in main if item.unique_id_suffix == "power_limit_control"
-    )
+    limit = next(item for item in main if item.unique_id_suffix == "power_limit_control")
     mapper = limit.data_field_value_mapper
     assert mapper(None) is None
     assert mapper({}) == "Disabled"
@@ -273,7 +271,8 @@ def test_legacy_load_power_entity() -> None:
         "info": {},
     }
     description = next(
-        item for item in sensor.create_meter_entities_description(coordinator, "legacy")
+        item
+        for item in sensor.create_meter_entities_description(coordinator, "legacy")
         if item.unique_id_suffix == "load_power"
     )
     assert sensor.SolplanetSensor(description, "legacy", coordinator)._attr_native_value == 2300
